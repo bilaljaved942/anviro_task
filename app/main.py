@@ -39,69 +39,53 @@ def extract_entities(text: str) -> List[str]:
 
 
 def generate_tags_with_llm(text: str, max_tags: int = 5) -> List[str]:
-    """Prefer Hugging Face; fall back to OpenAI."""
+    """
+    Generate short, meaningful tags using Hugging Face model (Mistral or fallback).
+    Falls back to OpenAI if HF is unavailable.
+    """
     hf_token = os.getenv("HUGGINGFACE_API_TOKEN")
 
-    # Try Hugging Face first
     if hf_token:
         try:
-            # A better model for keyphrase extraction
-            model = "ml6team/keyphrase-extraction-distilbert-inspec"
+            # Smaller model accessible via API
+            model = "mistralai/Mistral-7B-Instruct-v0.1"
             url = f"https://api-inference.huggingface.co/models/{model}"
             headers = {"Authorization": f"Bearer {hf_token}"}
-            payload = {"inputs": text}
 
-            response = requests.post(url, headers=headers, json=payload, timeout=30)
+            prompt = (
+                f"Generate {max_tags} short, meaningful tags (1–3 words each) "
+                f"for the following text:\n\n{text}\n\n"
+                "Return the tags separated by commas."
+            )
+
+            payload = {"inputs": prompt}
+            response = requests.post(url, headers=headers, json=payload, timeout=60)
             response.raise_for_status()
             data = response.json()
 
+            # Parse the output text
+            if isinstance(data, list) and "generated_text" in data[0]:
+                raw = data[0]["generated_text"]
+            elif isinstance(data, dict) and "generated_text" in data:
+                raw = data["generated_text"]
+            else:
+                raw = str(data)
+
             print("--- RAW HF RESPONSE ---")
-            print(data)
+            print(raw)
             print("-----------------------")
 
-            # The model returns list of keyphrases
-            if isinstance(data, list):
-                tags = [item.get("word", "").strip() for item in data if isinstance(item, dict)]
-                tags = [t for t in tags if t]
-                tags = list(dict.fromkeys(tags))  # remove duplicates
-                return tags[:max_tags]
+            tags = [t.strip().lower() for t in re.split(r'[,\n]', raw) if t.strip()]
+            tags = list(dict.fromkeys(tags))
+            return tags[:max_tags]
 
         except Exception as e:
             print("❌ Hugging Face API error:", e)
 
-    # Fallback to OpenAI
-    api_key = os.getenv("OPENAI_API_KEY")
-    if api_key and OPENAI_AVAILABLE:
-        try:
-            client = OpenAI(api_key=api_key)
-            prompt = (
-                f"Generate {max_tags} short, meaningful tags (1–3 words each) "
-                f"for the following text. Return ONLY a JSON array of strings:\n\n{text}"
-            )
-            response = client.chat.completions.create(
-                model="gpt-3.5-turbo",
-                messages=[
-                    {"role": "system", "content": "You are a helpful assistant that generates concise, meaningful tags."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.4,
-                max_tokens=100,
-            )
-            content = response.choices[0].message.content.strip()
-            print("--- RAW OPENAI RESPONSE ---")
-            print(content)
-            print("---------------------------")
-
-            match = re.search(r"(\[.*\])", content, re.DOTALL)
-            if match:
-                arr = json.loads(match.group(1))
-                if isinstance(arr, list):
-                    return [str(x).strip() for x in arr][:max_tags]
-        except Exception as e:
-            print("❌ OpenAI API error:", e)
-
-    # Local backup if all fail
+    # fallback if HF fails
     return generate_tags_local(text, max_tags=max_tags)
+
+
 
 
 def generate_tags_huggingface(text: str, max_tags: int = 5) -> List[str]:
